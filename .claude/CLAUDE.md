@@ -12,24 +12,62 @@ Collect of the Day in the menu bar.
 - `church-liturgical-calendar.png`, `xbar.png` — reference screenshots, not
   used by the script at runtime (the `xbar.image` metadata tag in the script
   points to a hosted copy in the `cselvaratnam/images` repo instead).
+- `.claude/` — Claude's files: this file, the log (`log/YYYY-MM.md`) and the
+  things waiting for Christian (`questions.md`).
 
 ## How the script works
 
-1. `curl`s `https://www.churchofengland.org/` and captures the HTML in `$web`.
-2. Flattens `$web` to a single line (`web_flat`) with `tr '\n' ' '` — the
-   markup we need (`<div class="textfill-footer">…<small>…</small>` and
-   `…<p>…</p>`) spans multiple source lines, and the `sed` patterns that pull
-   the title and Collect out only work against one line.
-3. `sed` extracts the season/festival title (`full_title`) and a short form
-   for the menu bar (`short_title`), plus the Collect text (`collect`), with
-   `<br />` converted to a literal two-character `\r`.
-4. Prints xbar's plugin format: menu-bar line, `---`, then the dropdown lines.
+Both pieces of text come from the 'Prayer for the Day' panel at the foot of
+the front page. Since the redesign of late October or early November 2026 it
+looks like this:
 
-**This is HTML-scraping, not an API** — if churchofengland.org changes its
-markup (class names, tag nesting), the `sed` patterns will silently stop
-matching and the script will print the raw page HTML instead of the intended
-text. If that happens, re-derive the `sed` patterns from a fresh `curl` of
-the page rather than patching blindly.
+```html
+<div class="current-date-section">Sunday, 15 November 2026</div>
+<div class="current-date-week">The Second Sunday before Advent</div>
+<audio controls …>…</audio>
+<div class="textfill-footer">
+  <p>Heavenly Father,<br />
+  whose blessed Son was revealed<br />
+  …
+  Amen.</p>
+</div>
+```
+
+1. `curl` fetches `https://www.churchofengland.org/` into `$page`.
+2. `div_contents NAME` prints whatever lies between `<div class="NAME">` and
+   the next `</div>`. It flattens the page to one line first (`tr '\n' ' '`),
+   because the Collect's div spans several lines and `sed` works a line at a
+   time; then one `sed` drops everything before the div and another drops
+   everything after it.
+3. `plain_text` strips any tags, decodes a few HTML entities (titles such as
+   `All Saints&#039; Day` arrive encoded) and trims the ends.
+4. The title (`full_title`) is the `current-date-week` div; `short_title` is
+   the shortened form for the menu bar. The Collect (`collect`) is the
+   `textfill-footer` div, with each `<br />` turned into a literal
+   two-character `\r`.
+5. Prints xbar's plugin format: menu-bar line, `---`, then the dropdown lines.
+
+The three things tied to the page's design are named at the top of the
+script: `page_url`, `title_class` and `collect_class`.
+
+**This is HTML-scraping, not an API.** If churchofengland.org changes its
+markup again (class names, tag nesting), `div_contents` finds nothing and the
+menu bar shows '⚠️ CofE calendar' with 'Could not find the Prayer for the Day
+(has the page design changed?)' in the dropdown. If that happens, re-derive
+the class names from a fresh `curl` of the page rather than patching blindly.
+
+Three things learned from archived copies of the page (Wayback Machine):
+
+- Until at least 17 October 2026 the title was in a `<small>` tag *after* the
+  `textfill-footer` div. The prayer's own markup has not changed.
+- The title is the name of the week (the Sunday's name), even on a lesser
+  festival: on 6 October 2026 (William Tyndale) it read 'The Eighteenth
+  Sunday after Trinity'. On the days sampled the prayer was the week's too
+  (its Collect on some days, its Additional Collect on others), not the
+  saint's.
+- The site sometimes serves a short page with no prayer panel at all (seen
+  in the archive at 11–16 KB instead of the usual 43–76 KB); the script then
+  shows the warning above, and the next hourly run normally puts it right.
 
 ### The `\r` in the Collect text — don't quote-fix this
 
@@ -40,16 +78,15 @@ newlines — a real newline would start a *new* xbar menu item instead of
 wrapping the same one.
 
 Running the script directly in a terminal doesn't get this special
-treatment, so the same literal `\r` used to just print as visible backslash-r
-text. The script now detects that case (`$BitBar` / `$XBAR_VERSION` are only
+treatment, so the same literal `\r` would just print as visible backslash-r
+text. The script detects that case (`$BitBar` / `$XBAR_VERSION` are only
 set when xbar itself runs the plugin — see [xbar's own tutorial on
 this](https://xbarapp.com/docs/plugins/Dev/Tutorial/is_bitbar.sh.html)) and
 swaps `\r` for a real newline only when *not* running inside xbar, so
 terminal debugging output reads naturally too. When editing this script,
 preserve that branch — don't "simplify" it back to a single unconditional
-`printf`, and don't quote-wrap `$web`/`$web_flat` back to real newlines
-before the `sed` extraction (see point 2 above) or the multi-line matches
-will stop working.
+`printf`, and don't remove the `tr '\n' ' '` from `div_contents` (see point 2
+above) or the multi-line Collect will stop matching.
 
 ### The trailing "Refresh" line — xbar-only
 
@@ -60,6 +97,12 @@ printing it there just adds a stray trailing "Refresh" line after "Amen." —
 the `refresh_line()` helper omits it entirely when `$running_in_xbar` is 0,
 rather than printing a plain "Refresh" with no `| refresh=true`. Keep using
 `refresh_line()` for this rather than a bare `echo`.
+
+### Keep it to the bash that macOS ships
+
+xbar runs the script with `/bin/bash`, which on macOS is version 3.2, and
+with the BSD `sed`. Avoid anything newer (`${var,,}`, `mapfile`, associative
+arrays, GNU-only `sed` options).
 
 ## Permissions
 
@@ -86,6 +129,11 @@ To sanity-check the xbar-mode branch specifically (real xbar not required):
 ```sh
 BitBar=1 ./church-liturgical-calendar.1h.sh
 ```
+
+To test against a saved copy of the page (another day's prayer, an old
+design, a failed fetch), put a stand-in `curl` first on the `PATH`: a
+two-line script that `cat`s the saved file, or exits non-zero. The script
+itself needs no test switch.
 
 For UI-visible changes, symlink into xbar's plugin folder and use xbar's
 "Refresh all" (or wait for the `.1h.` interval) to confirm it renders
